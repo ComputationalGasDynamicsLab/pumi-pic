@@ -20,6 +20,10 @@ namespace pumipic {
                makes one copy to the host, one message per neighbor and one
                copy to the device. The buffers are kept between calls.
                Copies of the object share its buffers.
+               As with reduceCommArray, the messages have tag 0 on the
+               communicator of the picparts, and every call ends with all of
+               its messages complete: no other message with this tag may be
+               pending on that communicator when a call starts.
    */
   class CopyExchange {
   public:
