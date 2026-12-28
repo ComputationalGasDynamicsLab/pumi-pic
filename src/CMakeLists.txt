@@ -12,6 +12,7 @@ set(HEADERS
   pumipic_utils.hpp
   pumipic_constants.hpp
   pumipic_mesh.hpp
+  pumipic_copy_exchange.hpp
   pumipic_library.hpp
   pumipic_input.hpp
   pumipic_kktypes.hpp
@@ -25,6 +26,7 @@ set(SOURCES
   pumipic_input.cpp
   pumipic_part_construct.cpp
   pumipic_comm.cpp
+  pumipic_copy_exchange.cpp
   pumipic_kktypes.cpp
   pumipic_mesh.cpp
   pumipic_library.cpp
