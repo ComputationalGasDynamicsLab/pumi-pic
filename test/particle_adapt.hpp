@@ -1,3 +1,4 @@
+#include <fstream>
 #include "particle_structs.hpp"
 #include "Omega_h_build.hpp" // build_box
 #include "Omega_h_library.hpp" // world
