@@ -1,6 +1,12 @@
 #include <particle_structs.hpp>
 #include "read_particles.hpp"
 
+#ifdef PP_ENABLE_CAB
+// a particle structure without members compiles too (never called)
+template void ps::DPS<ps::MemberTypes<>, MemSpace>::migrate(
+    kkLidView, kkLidView, ps::Distributor<MemSpace>, kkLidView, ps::MemberTypeViews);
+#endif
+
 int migrateSendRight(const char* name, PS* structure) {
   printf("migrateSendRight %s, rank %d\n", name, comm_rank);
   int fails = 0;

@@ -222,7 +222,8 @@ namespace pumipic {
 
     CopyListedParticlesFromAoSoA(MemberTypeViews dsts, const Aosoa &src,
                                  kkLidView list, kkLidView dst_index) {
-      copyMembers<0, Types...>(dsts, src, list, dst_index);
+      if constexpr (sizeof...(Types) > 0)
+        copyMembers<0, Types...>(dsts, src, list, dst_index);
     }
 
     template <std::size_t M, typename T, typename... Rest>
