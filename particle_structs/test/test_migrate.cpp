@@ -265,3 +265,123 @@ int migrateToEmptyAndRefill(const char* name, PS* structure) {
   fails += pumipic::getLastValue(failures);
   return fails;
 }
+
+/* Every member of a particle follows from its id: the particles go to ranks and
+   elements that depend on the id, some are removed, and new ones are added. After
+   the migration each particle is on its rank, in its element, with all its members,
+   and none is lost or present twice. */
+int migrateAllMembers(const char* name, PS* structure) {
+  printf("migrateAllMembers %s, rank %d\n", name, comm_rank);
+  const int num_elems = structure->nElems();
+  int max_elems = 0;
+  MPI_Allreduce(&num_elems, &max_elems, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  if (max_elems == 0) return 0;
+
+  int fails = 0;
+  const int local_rank = comm_rank, local_csize = comm_size;
+  const lid_t cap = structure->capacity();
+  const lid_t num_new = 3 * comm_rank + 1;
+  // ids are unique over the ranks
+  const int first_id = comm_rank * 10000000;
+  auto ids = structure->get<0>();
+  auto vecs = structure->get<1>();
+  auto shorts = structure->get<2>();
+  auto ints = structure->get<3>();
+  kkLidView new_element("new_element", cap);
+  kkLidView new_process("new_process", cap);
+  Kokkos::View<double*, MemSpace::device_type> before("before", 3);
+  auto setParticles = PS_LAMBDA(const lid_t& e, const lid_t& p, const lid_t& mask) {
+    // the slots that hold no particle get a rank and an element too
+    new_process(p) = (p / 3) % local_csize;
+    new_element(p) = 0;
+    if (!mask) return;
+    const int id = first_id + p;
+    ids(p) = id;
+    for (int i = 0; i < 3; i++)
+      vecs(p, i) = id * 0.5 + i;
+    shorts(p) = id % 1000;
+    ints(p) = id * 2 + 1;
+    if (id % 7 == 0) {
+      new_element(p) = -1;
+      new_process(p) = local_rank;
+      return;
+    }
+    new_element(p) = id % num_elems;
+    new_process(p) = (id / 3) % local_csize;
+    Kokkos::atomic_add(&before(0), 1.0);
+    Kokkos::atomic_add(&before(1), double(id));
+    Kokkos::atomic_add(&before(2), double(id % 9973) * (id % 9973));
+  };
+  ps::parallel_for(structure, setParticles, "setParticles");
+
+  // new particles stay on this rank
+  kkLidView new_particle_elements("new_particle_elements", num_new);
+  auto new_particles = particle_structs::createMemberViews<Types>(num_new);
+  auto new_ids = particle_structs::getMemberView<Types,0>(new_particles);
+  auto new_vecs = particle_structs::getMemberView<Types,1>(new_particles);
+  auto new_shorts = particle_structs::getMemberView<Types,2>(new_particles);
+  auto new_ints = particle_structs::getMemberView<Types,3>(new_particles);
+  Kokkos::parallel_for("setNewParticles", num_new, KOKKOS_LAMBDA(const int& k) {
+    const int id = first_id + cap + k;
+    new_ids(k) = id;
+    for (int i = 0; i < 3; i++)
+      new_vecs(k, i) = id * 0.5 + i;
+    new_shorts(k) = id % 1000;
+    new_ints(k) = id * 2 + 1;
+    new_particle_elements(k) = id % num_elems;
+    Kokkos::atomic_add(&before(0), 1.0);
+    Kokkos::atomic_add(&before(1), double(id));
+    Kokkos::atomic_add(&before(2), double(id % 9973) * (id % 9973));
+  });
+  ps::Distributor<typename PS::memory_space> dist;
+  structure->migrate(new_element, new_process, dist, new_particle_elements, new_particles);
+  ps::destroyViews<Types>(new_particles);
+
+  ids = structure->get<0>();
+  vecs = structure->get<1>();
+  shorts = structure->get<2>();
+  ints = structure->get<3>();
+  kkLidView wrong("wrong", 1);
+  Kokkos::View<double*, MemSpace::device_type> after("after", 3);
+  // a new particle is known by its id: its slot number is not below the capacity
+  kkLidView caps("caps", comm_size);
+  auto caps_h = ps::deviceToHost(caps);
+  MPI_Allgather(&cap, 1, MPI_INT, caps_h.data(), 1, MPI_INT, MPI_COMM_WORLD);
+  Kokkos::deep_copy(caps, caps_h);
+  auto checkParticles = PS_LAMBDA(const lid_t& e, const lid_t& p, const lid_t& mask) {
+    if (!mask) return;
+    const int id = ids(p);
+    const int from = id / 10000000;
+    const bool is_new = id - from * 10000000 >= caps(from);
+    bool ok = from >= 0 && from < local_csize;
+    ok = ok && local_rank == (is_new ? from : (id / 3) % local_csize);
+    ok = ok && e == id % num_elems && shorts(p) == id % 1000 && ints(p) == id * 2 + 1;
+    for (int i = 0; i < 3; i++)
+      ok = ok && vecs(p, i) == id * 0.5 + i;
+    if (!ok) Kokkos::atomic_inc(&wrong(0));
+    Kokkos::atomic_add(&after(0), 1.0);
+    Kokkos::atomic_add(&after(1), double(id));
+    Kokkos::atomic_add(&after(2), double(id % 9973) * (id % 9973));
+  };
+  ps::parallel_for(structure, checkParticles, "checkParticles");
+
+  const lid_t num_wrong = ps::getLastValue(wrong);
+  if (num_wrong) {
+    fprintf(stderr, "[ERROR] %s: %d particles on rank %d have a wrong rank, element or member\n",
+            name, num_wrong, comm_rank);
+    ++fails;
+  }
+  auto before_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), before);
+  auto after_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), after);
+  double sum_before[3], sum_after[3];
+  MPI_Allreduce(before_h.data(), sum_before, 3, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  MPI_Allreduce(after_h.data(), sum_after, 3, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  for (int i = 0; i < 3; i++)
+    if (sum_before[i] != sum_after[i]) {
+      if (!comm_rank)
+        fprintf(stderr, "[ERROR] %s: particles lost or present twice, sum %d is %.17g, not %.17g\n",
+                name, i, sum_after[i], sum_before[i]);
+      ++fails;
+    }
+  return fails;
+}
