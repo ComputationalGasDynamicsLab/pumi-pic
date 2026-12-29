@@ -31,6 +31,7 @@ int rebuildNewAndDestroyed(const char* name, PS* structure);
 int testMigration(const char* name, PS* structure);
 int migrateSendRight(const char* name, PS* structure);
 int migrateSendToOne(const char* name, PS* structure);
+int migrateAllMembers(const char* name, PS* structure);
 
 int testMetrics(const char* name, PS* structure);
 int testCopy(const char* name, PS* structure);
@@ -202,6 +203,7 @@ int testMigration(const char* name, PS* structure) {
   int fails = 0;
   fails += migrateSendRight(name, structure);
   fails += migrateSendToOne(name, structure);
+  fails += migrateAllMembers(name, structure);
   return fails;
 }
 
