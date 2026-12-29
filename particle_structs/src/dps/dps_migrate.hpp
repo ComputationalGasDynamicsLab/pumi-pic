@@ -33,13 +33,17 @@ namespace pumipic {
       return;
     }
     
-    // Count number of particles to send to each process
+    // List the particles to send, and count them for each process. This is the
+    // only pass over all slots; the steps after it use the list.
     kkLidView num_send_particles("num_send_particles", comm_size + 1);
+    kkLidView leaving(Kokkos::ViewAllocateWithoutInitializing("leaving_particles"), capacity());
+    kkLidView num_leaving("num_leaving", 1);
     auto count_sending_particles = PS_LAMBDA(const lid_t& element_id, const lid_t& particle_id, const lid_t& mask) {
       const lid_t process = new_process(particle_id);
       if (mask && (process != comm_rank)) {
         const lid_t process_index = dist.index(process);
         Kokkos::atomic_inc<lid_t>(&num_send_particles(process_index));
+        leaving(Kokkos::atomic_fetch_add(&num_leaving(0), 1)) = particle_id;
       }
     };
     parallel_for(count_sending_particles);
@@ -85,23 +89,22 @@ namespace pumipic {
     MTVs send_particle;
     // Allocate views for each data type into send_particle[type]
     CreateViews<device_type, DataTypes>(send_particle, np_send);
-    kkLidView send_index(Kokkos::ViewAllocateWithoutInitializing("send_particle_index"), capacity());
+    kkLidView send_index(Kokkos::ViewAllocateWithoutInitializing("send_particle_index"), np_send);
     auto element_to_gid_local = element_to_gid;
-    auto gatherParticlesToSend = PS_LAMBDA(const lid_t& element_id, const lid_t& particle_id, const lid_t& mask) {
-      const lid_t process = new_process(particle_id);
-      if (mask && process != comm_rank) {
-        const lid_t process_index = dist.index(process);
-        send_index(particle_id) =
-          Kokkos::atomic_fetch_add(&(offset_send_particles_temp(process_index)),1);
-        const lid_t index = send_index(particle_id);
-        send_element(index) = element_to_gid_local(new_element(particle_id));
-      }
-    };
-    parallel_for(gatherParticlesToSend);
+    Kokkos::parallel_for("gatherParticlesToSend", np_send, KOKKOS_LAMBDA(const lid_t& i) {
+      const lid_t particle_id = leaving(i);
+      const lid_t process_index = dist.index(new_process(particle_id));
+      const lid_t index =
+        Kokkos::atomic_fetch_add(&(offset_send_particles_temp(process_index)),1);
+      send_index(i) = index;
+      send_element(index) = element_to_gid_local(new_element(particle_id));
+      // the rebuild removes the particle from this process
+      new_element(particle_id) = -1;
+    });
     
-    // Copy the values from ptcl_data[type][particle_id] into send_particle[type](index) for each data type
-    CopyParticlesToSendFromAoSoA<DPS<DataTypes, MemSpace>, DataTypes>(this, send_particle, *aosoa_,
-                                                                    new_process, send_index);
+    // Copy the values of the leaving particles into send_particle[type](index) for each data type
+    CopyListedParticlesFromAoSoA<DPS<DataTypes, MemSpace>, DataTypes>(send_particle, *aosoa_,
+                                                                      leaving, send_index);
     
 
     // Count the number of processes being sent to and recv from
@@ -192,15 +195,6 @@ namespace pumipic {
         recv_element(i) = element_gid_to_lid_local.value_at(index);
       });
     
-    // ********** Set particles that were sent to non existent on this process *********
-    auto removeSentParticles = PS_LAMBDA(const lid_t& element_id, const lid_t& particle_id, const lid_t& mask) {
-      const bool sent = new_process(particle_id) != comm_rank;
-      const lid_t elm = new_element(particle_id);
-      // Subtract (its value + 1) to get to -1 if it was sent, 0 otherwise
-      new_element(particle_id) -= (elm + 1) * sent;
-    };
-    parallel_for(removeSentParticles);
-
     // ********** Add new particles to the migrated particles *********
     kkLidView new_ptcl_map(Kokkos::ViewAllocateWithoutInitializing("new_ptcl_map"), new_ptcls);
     Kokkos::parallel_for(new_ptcls, KOKKOS_LAMBDA(const lid_t& i) {
