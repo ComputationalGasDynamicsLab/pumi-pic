@@ -208,4 +208,34 @@ namespace pumipic {
     }
   };
 
+  /**************** CopyListedParticlesFromAoSoA ***************/
+
+  /* Copy the members of the listed particles of an AoSoA into MTVs: particle
+     list(i) goes to entry dst_index(i), for each entry i of dst_index */
+  template <typename PS, typename... Types> struct CopyListedParticlesFromAoSoA;
+
+  template <typename PS, typename... Types>
+  struct CopyListedParticlesFromAoSoA<PS, MemberTypes<Types...> > {
+    typedef typename PS::device_type Device;
+    typedef typename PS::kkLidView kkLidView;
+    typedef Cabana::AoSoA<PS_DTInt<MemberTypes<Types...>>, typename PS::memory_space> Aosoa;
+
+    CopyListedParticlesFromAoSoA(MemberTypeViews dsts, const Aosoa &src,
+                                 kkLidView list, kkLidView dst_index) {
+      copyMembers<0, Types...>(dsts, src, list, dst_index);
+    }
+
+    template <std::size_t M, typename T, typename... Rest>
+    void copyMembers(MemberTypeViews dsts, const Aosoa &src,
+                     kkLidView list, kkLidView dst_index) {
+      MemberTypeView<T, Device> dst = *static_cast<MemberTypeView<T, Device>*>(dsts[0]);
+      auto slice = Cabana::slice<M>(src);
+      Kokkos::parallel_for("copyListedParticles", dst_index.size(), KOKKOS_LAMBDA(const lid_t& i) {
+        copySliceToView<M>(dst, dst_index(i), slice, list(i));
+      });
+      if constexpr (sizeof...(Rest) > 0)
+        copyMembers<M+1, Rest...>(dsts+1, src, list, dst_index);
+    }
+  };
+
 }
