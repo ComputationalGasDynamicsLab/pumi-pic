@@ -92,7 +92,8 @@ namespace pumipic {
     CreateViews<device_type, DataTypes>(send_particle, np_send);
     kkLidView send_index(Kokkos::ViewAllocateWithoutInitializing("send_particle_index"), np_send);
     auto element_to_gid_local = element_to_gid;
-    Kokkos::parallel_for("gatherParticlesToSend", np_send, KOKKOS_LAMBDA(const lid_t& i) {
+    // PS_LAMBDA, not KOKKOS_LAMBDA: Distributor::index is a device function
+    Kokkos::parallel_for("gatherParticlesToSend", np_send, PS_LAMBDA(const lid_t& i) {
       const lid_t particle_id = leaving(i);
       const lid_t process_index = dist.index(new_process(particle_id));
       const lid_t index =
